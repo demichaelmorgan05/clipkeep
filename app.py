@@ -1,0 +1,246 @@
+"""ClipKeep: save TikTok and Twitter/X videos and GIFs as MP4 or GIF.
+
+TikTok: no watermark, no end-card outro.
+Twitter/X: videos and GIFs (X stores GIFs as silent MP4s; we can give you a real .gif).
+Also converts uploaded files: GIF to MP4, video to GIF.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+
+from flask import Flask, after_this_request, jsonify, request, send_file, send_from_directory
+import yt_dlp
+
+# docs/ is the app page. GitHub Pages serves it from the repo; this server serves it too.
+app = Flask(__name__, static_folder="docs", static_url_path="")
+app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # uploads up to 200 MB
+
+TIKTOK_RE = re.compile(r"^https?://([a-z0-9-]+\.)*tiktok\.com/", re.I)
+X_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com|t\.co)/", re.I)
+MAX_GIF_SECONDS = 60
+TARGETS = ("original", "mp4", "gif")
+
+
+# ---------- ffmpeg helpers ----------
+
+def probe(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration,format_name:stream=codec_type",
+         "-of", "json", path], capture_output=True, text=True, check=True).stdout
+    j = json.loads(out)
+    return {
+        "duration": float(j["format"].get("duration") or 0),
+        "is_gif": "gif" in j["format"].get("format_name", ""),
+        "has_audio": any(s.get("codec_type") == "audio" for s in j.get("streams", [])),
+    }
+
+
+def make_mp4(src, dst, keep_seconds=None):
+    trim = ["-t", f"{keep_seconds:.3f}"] if keep_seconds else []
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-i", src, *trim,
+        "-map", "0:v:0", "-map", "0:a:0?",
+        # even dimensions + yuv420p so GIF-sourced MP4s play on phones and in browsers
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", dst], check=True)
+
+
+def make_gif(src, dst, keep_seconds=None, fps=15, width=480):
+    length = min(keep_seconds or MAX_GIF_SECONDS, MAX_GIF_SECONDS)
+    vf = (f"fps={fps},scale='min({width},iw)':-1:flags=lanczos,split[a][b];"
+          f"[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", f"{length:.3f}", "-i", src,
+                    "-filter_complex", vf, "-loop", "0", dst], check=True)
+
+
+def convert(src, workdir, target, src_is_gif, keep_seconds=None):
+    """Return (path, ext). 'original' keeps the kind: GIF stays GIF, video stays video."""
+    kind = target if target != "original" else ("gif" if src_is_gif else "mp4")
+    out = os.path.join(workdir, f"{uuid.uuid4().hex}.{kind}")
+    if kind == "gif":
+        if probe(src)["is_gif"] and not keep_seconds:
+            shutil.copy(src, out)  # already a GIF, keep it untouched
+        else:
+            make_gif(src, out, keep_seconds)
+    else:
+        make_mp4(src, out, keep_seconds)
+    return out, kind
+
+
+def clean_title(title, fallback):
+    return re.sub(r"[^\w\- ]+", "", title or "")[:60].strip() or fallback
+
+
+# ---------- TikTok ----------
+
+def pick_tiktok_format(info):
+    """Best format that is NOT TikTok's watermarked 'download' copy (which also carries the outro)."""
+    formats = [f for f in info.get("formats") or [] if f.get("vcodec") != "none" and f.get("url")]
+    clean = [f for f in formats if "watermark" not in (f.get("format_note") or "").lower()
+             and "watermark" not in (f.get("format_id") or "").lower()]
+    if not clean:
+        return None
+
+    def score(f):
+        h264 = 1 if (f.get("vcodec") or "").startswith(("h264", "avc")) else 0
+        return (h264, f.get("height") or 0, f.get("tbr") or 0)
+    return max(clean, key=score)["format_id"]
+
+
+def outro_cut(src, meta_duration):
+    """If the file runs longer than the post's real length, the extra is the end card: cut it."""
+    actual = probe(src)["duration"]
+    if meta_duration and actual > meta_duration + 0.5:
+        return float(meta_duration)
+    return None
+
+
+# ---------- fetching ----------
+
+BASE_OPTS = {"quiet": True, "no_warnings": True, "noplaylist": True}
+
+
+def first_entry(info):
+    if info.get("_type") == "playlist":
+        entries = [e for e in info.get("entries") or [] if e]
+        if not entries:
+            raise RuntimeError("No video or GIF found in that post.")
+        return entries[0]
+    return info
+
+
+def is_x_gif(info):
+    # X serves GIFs as silent MP4s from the /tweet_video/ path.
+    urls = [info.get("url") or ""] + [f.get("url") or "" for f in info.get("formats") or []]
+    return any("/tweet_video/" in u for u in urls)
+
+
+def fetch(url, workdir):
+    """Download the media. Returns dict(src, title, is_gif, keep)."""
+    with yt_dlp.YoutubeDL(BASE_OPTS) as ydl:
+        info = first_entry(ydl.extract_info(url, download=False))
+
+    opts = dict(BASE_OPTS, outtmpl=os.path.join(workdir, "src.%(ext)s"))
+    tiktok = TIKTOK_RE.match(url) is not None
+    if tiktok:
+        fmt = pick_tiktok_format(info)
+        if fmt is None:
+            raise RuntimeError("TikTok only offered a watermarked copy of this video.")
+        opts["format"] = fmt
+    else:
+        opts["format"] = "b[ext=mp4]/bv*+ba/b"
+        opts["merge_output_format"] = "mp4"
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.process_ie_result(info, download=True)
+    src = next(os.path.join(workdir, n) for n in os.listdir(workdir) if n.startswith("src."))
+
+    p = probe(src)
+    is_gif = p["is_gif"] or (not tiktok and is_x_gif(info))
+    keep = outro_cut(src, info.get("duration")) if tiktok else None
+    prefix = "tiktok" if tiktok else "x"
+    return {"src": src, "is_gif": is_gif, "keep": keep,
+            "title": clean_title(info.get("title"), f"{prefix}_{info.get('id', 'media')}")}
+
+
+# ---------- routes ----------
+
+# The page may live on GitHub Pages (a different site), so allow cross-site calls.
+# Set ALLOWED_ORIGINS="https://you.github.io" on the server to lock it to your page.
+ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+
+
+@app.after_request
+def cors(resp):
+    origin = request.headers.get("Origin")
+    if "*" in ALLOWED_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+    elif origin in ALLOWED_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    resp.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+    return resp
+
+
+@app.route("/api/<path:_p>", methods=["OPTIONS"])
+def preflight(_p):
+    return "", 204
+
+
+@app.get("/healthz")
+def healthz():
+    return jsonify(ok=True)
+
+def _workdir():
+    workdir = tempfile.mkdtemp(prefix="clipkeep_")
+
+    @after_this_request
+    def cleanup(resp):
+        resp.call_on_close(lambda: shutil.rmtree(workdir, ignore_errors=True))
+        return resp
+    return workdir
+
+
+def _send(path, kind, title):
+    return send_file(path, as_attachment=True, download_name=f"{title}.{kind}",
+                     mimetype="image/gif" if kind == "gif" else "video/mp4")
+
+
+@app.get("/")
+def index():
+    return send_from_directory(app.static_folder, "index.html")
+
+
+@app.post("/api/download")
+def download():
+    data = request.get_json(silent=True) or request.form
+    url = (data.get("url") or "").strip()
+    target = (data.get("format") or "original").lower()
+    if not (TIKTOK_RE.match(url) or X_RE.match(url)):
+        return jsonify(error="Paste a TikTok or Twitter/X link."), 400
+    if target not in TARGETS:
+        return jsonify(error="Format must be original, mp4 or gif."), 400
+
+    workdir = _workdir()
+    try:
+        m = fetch(url, workdir)
+        out, kind = convert(m["src"], workdir, target, m["is_gif"], m["keep"])
+    except yt_dlp.utils.DownloadError as e:
+        return jsonify(error=f"Couldn't fetch that post: {str(e).replace('ERROR: ', '')}"), 502
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=f"Something went wrong: {e}"), 500
+    return _send(out, kind, m["title"])
+
+
+@app.post("/api/convert")
+def convert_upload():
+    f = request.files.get("file")
+    target = (request.form.get("format") or "").lower()
+    if not f or not f.filename:
+        return jsonify(error="Choose a GIF or video file."), 400
+    if target not in ("mp4", "gif"):
+        return jsonify(error="Format must be mp4 or gif."), 400
+
+    workdir = _workdir()
+    ext = os.path.splitext(f.filename)[1].lower()[:6] or ".bin"
+    src = os.path.join(workdir, "upload" + re.sub(r"[^.a-z0-9]", "", ext))
+    f.save(src)
+    try:
+        p = probe(src)
+        out, kind = convert(src, workdir, target, p["is_gif"])
+    except subprocess.CalledProcessError:
+        return jsonify(error="That file isn't a GIF or video ffmpeg can read."), 400
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=f"Something went wrong: {e}"), 500
+    return _send(out, kind, clean_title(os.path.splitext(f.filename)[0], "converted"))
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8000)), debug=False)

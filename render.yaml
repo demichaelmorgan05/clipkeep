@@ -1,0 +1,11 @@
+# Render Blueprint: Render reads this when you connect the GitHub repo.
+services:
+  - type: web
+    name: clipkeep
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: "*"

@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ClipKeep</title>
+<meta name="description" content="Save TikTok and X videos and GIFs to your camera roll. No watermark, no outro.">
+<meta name="theme-color" content="#0e0f13">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ClipKeep">
+<script src="config.js"></script>
+<style>
+  :root { --bg:#0e0f13; --card:#171920; --line:#2a2d38; --text:#f2f3f7; --muted:#9aa0b0; --a:#25f4ee; --b:#fe2c55; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { background:var(--bg); }
+  body { margin:0; min-height:100vh; min-height:100dvh; display:flex; justify-content:center; align-items:flex-start; background:radial-gradient(1200px 600px at 20% -10%, #1d2030, var(--bg)); color:var(--text); font:16px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding:max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
+  @media (min-height:760px) and (min-width:700px) { body { align-items:center; } }
+  main { width:100%; max-width:560px; }
+  header { display:flex; align-items:center; justify-content:space-between; }
+  h1 { font-size:2.2rem; margin:0 0 4px; letter-spacing:-.02em; }
+  h1 span { background:linear-gradient(90deg,var(--a),var(--b)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .icon-btn { background:none; border:1px solid var(--line); color:var(--muted); width:40px; height:40px; border-radius:10px; font-size:1.2rem; cursor:pointer; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  .tabs { display:flex; gap:4px; margin-bottom:-1px; }
+  .tabs button { background:none; color:var(--muted); border:1px solid transparent; border-bottom:none; border-radius:10px 10px 0 0; padding:10px 16px; font:inherit; font-weight:500; cursor:pointer; }
+  .tabs button.on { background:var(--card); color:var(--text); border-color:var(--line); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:0 16px 16px 16px; padding:18px; }
+  .hidden { display:none !important; }
+  .row { display:flex; gap:8px; }
+  input[type=url], input[type=text], .drop { width:100%; padding:14px 16px; border-radius:10px; border:1px solid var(--line); background:#0f1117; color:var(--text); font-size:16px; outline:none; }
+  input:focus { border-color:var(--a); }
+  .paste { flex:none; padding:0 14px; border-radius:10px; border:1px solid var(--line); background:#0f1117; color:var(--text); font:inherit; cursor:pointer; }
+  .drop { display:block; text-align:center; color:var(--muted); cursor:pointer; border-style:dashed; padding:28px 16px; }
+  .drop.over { border-color:var(--a); color:var(--text); }
+  .drop input { display:none; }
+  .lbl { color:var(--muted); font-size:.85rem; margin:14px 0 6px; }
+  .seg { display:flex; gap:8px; margin-bottom:14px; }
+  .seg label { flex:1; text-align:center; padding:10px 6px; border:1px solid var(--line); border-radius:10px; cursor:pointer; color:var(--muted); user-select:none; font-size:.95rem; }
+  .seg input { display:none; }
+  .seg input:checked + label { border-color:var(--a); color:var(--text); background:#132326; }
+  .seg small { display:block; font-size:.72rem; color:var(--muted); line-height:1.3; }
+  .go, .btn2 { display:block; width:100%; padding:14px; border:0; border-radius:10px; font:inherit; font-weight:600; cursor:pointer; color:#fff; background:linear-gradient(90deg,#16b5b0,var(--b)); text-align:center; text-decoration:none; }
+  .btn2 { background:#232633; border:1px solid var(--line); font-weight:500; }
+  .go:disabled { opacity:.6; cursor:wait; }
+  .status { min-height:1.5em; margin-top:14px; color:var(--muted); font-size:.95rem; }
+  .status.err { color:#ff7a8f; }
+  .result { margin-top:14px; display:grid; gap:10px; }
+  .result video, .result img { width:100%; max-height:50vh; object-fit:contain; background:#000; border-radius:10px; }
+  .hint { color:var(--muted); font-size:.85rem; text-align:center; }
+  ul { color:var(--muted); font-size:.9rem; padding-left:18px; margin:20px 0 0; }
+  footer { color:#666b7a; font-size:.8rem; margin-top:20px; }
+  dialog { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:16px; width:min(92vw,460px); padding:20px; }
+  dialog::backdrop { background:#0009; }
+  dialog p { color:var(--muted); font-size:.9rem; margin:6px 0 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Clip<span>Keep</span></h1>
+    <button class="icon-btn" id="gear" title="Settings" aria-label="Settings">⚙</button>
+  </header>
+  <p class="sub">Save TikTok and X videos and GIFs to your camera roll. No watermark, no outro.</p>
+
+  <div class="tabs">
+    <button type="button" class="on" data-tab="link">From a link</button>
+    <button type="button" data-tab="file">From a file</button>
+  </div>
+
+  <form class="card" id="linkForm">
+    <div class="row">
+      <input type="url" id="url" placeholder="Paste a TikTok or X link" required autocomplete="off">
+      <button type="button" class="paste" id="pasteBtn">Paste</button>
+    </div>
+    <div class="lbl">Save as</div>
+    <div class="seg">
+      <input type="radio" name="format" id="l-orig" value="original" checked><label for="l-orig">Original<small>video stays video, GIF stays GIF</small></label>
+      <input type="radio" name="format" id="l-mp4" value="mp4"><label for="l-mp4">Video<small>MP4</small></label>
+      <input type="radio" name="format" id="l-gif" value="gif"><label for="l-gif">GIF<small>animated .gif</small></label>
+    </div>
+    <button class="go" type="submit">Get it</button>
+    <div class="status" role="status"></div>
+    <div class="result hidden"></div>
+  </form>
+
+  <form class="card hidden" id="fileForm">
+    <label class="drop" id="drop"><input type="file" id="file" accept="image/gif,video/*"><span id="dropText">Tap to choose a GIF or video</span></label>
+    <div class="lbl">Convert to</div>
+    <div class="seg">
+      <input type="radio" name="format" id="f-mp4" value="mp4" checked><label for="f-mp4">Video<small>MP4</small></label>
+      <input type="radio" name="format" id="f-gif" value="gif"><label for="f-gif">GIF<small>animated .gif</small></label>
+    </div>
+    <button class="go" type="submit">Convert</button>
+    <div class="status" role="status"></div>
+    <div class="result hidden"></div>
+  </form>
+
+  <ul>
+    <li><b>iPhone:</b> tap <b>Save to Camera Roll</b>, then <b>Save Video</b> (or <b>Save Image</b> for GIFs).</li>
+    <li><b>Android:</b> add ClipKeep to your home screen, then in TikTok or X tap Share and pick ClipKeep.</li>
+    <li>If an X post has several videos, you get the first one. GIFs are capped at 60 seconds.</li>
+  </ul>
+  <footer>Only save videos you own or have permission to use.</footer>
+</main>
+
+<dialog id="settings">
+  <form method="dialog">
+    <strong>Server address</strong>
+    <p>Your ClipKeep server on Render, like https://clipkeep-abcd.onrender.com. Leave blank to use the one in config.js.</p>
+    <input type="text" id="apiInput" placeholder="https://clipkeep-xxxx.onrender.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="row" style="margin-top:14px">
+      <button class="btn2" value="cancel">Cancel</button>
+      <button class="go" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const LINK_RE = /https?:\/\/[^\s]*(tiktok\.com|twitter\.com|x\.com|t\.co)\/[^\s]*/i;
+
+// ---------- server address ----------
+const api = () => (localStorage.getItem('clipkeep_api') || window.CLIPKEEP_API || '').trim().replace(/\/+$/, '');
+const needsServer = () => !api() && /github\.io$/i.test(location.hostname);
+$('#gear').onclick = () => { $('#apiInput').value = localStorage.getItem('clipkeep_api') || ''; $('#settings').showModal(); };
+$('#settings').addEventListener('close', () => {
+  if ($('#settings').returnValue !== 'save') return;
+  const v = $('#apiInput').value.trim();
+  v ? localStorage.setItem('clipkeep_api', /^https?:\/\//.test(v) ? v : 'https://' + v) : localStorage.removeItem('clipkeep_api');
+  wake();
+});
+
+// Free hosting naps when idle. Poke it as soon as the app opens so it's awake by the time you paste.
+let awake = false;
+function wake() {
+  if (needsServer()) return;
+  fetch(api() + '/healthz', { cache: 'no-store' }).then(r => { awake = r.ok; }).catch(() => {});
+}
+wake();
+
+// ---------- tabs ----------
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  $('#linkForm').classList.toggle('hidden', b.dataset.tab !== 'link');
+  $('#fileForm').classList.toggle('hidden', b.dataset.tab !== 'file');
+});
+
+// ---------- link input ----------
+const urlIn = $('#url');
+const grabLink = t => (LINK_RE.exec(t || '') || [])[0];
+$('#pasteBtn').onclick = async () => {
+  try { const l = grabLink(await navigator.clipboard.readText()); if (l) urlIn.value = l; else urlIn.focus(); }
+  catch { urlIn.focus(); }
+};
+urlIn.addEventListener('paste', () => setTimeout(() => { const l = grabLink(urlIn.value); if (l) urlIn.value = l; }, 0));
+
+// Shared from the TikTok / X app (Android share sheet) -> ?text=...&url=...
+(() => {
+  const q = new URLSearchParams(location.search);
+  const l = grabLink([q.get('url'), q.get('text'), q.get('title')].join(' '));
+  if (l) { urlIn.value = l; history.replaceState(null, '', location.pathname); }
+})();
+
+// ---------- file input ----------
+const drop = $('#drop'), fileIn = $('#file');
+fileIn.onchange = () => {
+  const f = fileIn.files[0];
+  $('#dropText').textContent = f ? f.name : 'Tap to choose a GIF or video';
+  if (f) (f.type === 'image/gif' ? $('#f-mp4') : $('#f-gif')).checked = true;
+};
+['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => { if (e.dataTransfer.files.length) { fileIn.files = e.dataTransfer.files; fileIn.onchange(); } });
+
+// ---------- results ----------
+const isPhone = matchMedia('(pointer: coarse)').matches;
+
+function showResult(form, blob, name) {
+  const box = form.querySelector('.result');
+  const url = URL.createObjectURL(blob);
+  const file = new File([blob], name, { type: blob.type });
+  // Web apps can't write to Photos directly. The share sheet can: on iPhone it offers
+  // "Save Video" / "Save Image", which puts the file straight in the camera roll.
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  box.innerHTML = '';
+  const media = document.createElement(blob.type === 'image/gif' ? 'img' : 'video');
+  media.src = url;
+  if (media.tagName === 'VIDEO') Object.assign(media, { controls: true, playsInline: true, loop: true, muted: true });
+  box.appendChild(media);
+  if (canShare) {
+    const save = document.createElement('button');
+    save.type = 'button'; save.className = 'go'; save.textContent = 'Save to Camera Roll';
+    save.onclick = () => navigator.share({ files: [file] }).catch(() => {});
+    box.appendChild(save);
+    const hint = document.createElement('div'); hint.className = 'hint';
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+    hint.textContent = ios ? (blob.type === 'image/gif' ? 'Then tap "Save Image".' : 'Then tap "Save Video".')
+      : 'Pick Photos or Gallery. No option there? "Save as a file" also shows up in your Gallery.';
+    box.appendChild(hint);
+  }
+  const dl = document.createElement('a');
+  dl.href = url; dl.download = name; dl.className = canShare ? 'btn2' : 'go';
+  dl.textContent = canShare ? 'Save as a file instead' : 'Save';
+  box.appendChild(dl);
+  box.classList.remove('hidden');
+  if (!isPhone) dl.click();  // computers: save straight away
+}
+
+async function run(form, endpoint, body, working) {
+  const s = form.querySelector('.status'), btn = form.querySelector('.go');
+  form.querySelector('.result').classList.add('hidden');
+  if (needsServer()) { s.className = 'status err'; s.textContent = 'Set your server address first (gear icon, top right).'; return; }
+  s.className = 'status'; s.textContent = working; btn.disabled = true;
+  const slow = setTimeout(() => { if (!awake) s.textContent = 'Waking up the server. The free plan naps when idle, so this can take up to a minute…'; }, 6000);
+  try {
+    const r = await fetch(api() + endpoint, { method: 'POST', body });
+    awake = true;
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Server error ${r.status}`); }
+    const blob = await r.blob();
+    const name = decodeURIComponent((/filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'clipkeep' + (blob.type === 'image/gif' ? '.gif' : '.mp4'));
+    s.textContent = `Ready: ${name} (${(blob.size / 1048576).toFixed(1)} MB)`;
+    showResult(form, blob, name);
+  } catch (err) {
+    s.className = 'status err';
+    s.textContent = err instanceof TypeError ? "Couldn't reach the server. Check the address in settings, or try again in a minute." : err.message;
+  } finally { clearTimeout(slow); btn.disabled = false; }
+}
+
+$('#linkForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const format = $('#linkForm input[name=format]:checked').value;
+  const body = new URLSearchParams({ url: grabLink(urlIn.value) || urlIn.value.trim(), format });
+  run(e.target, '/api/download', body, format === 'gif' ? 'Fetching and making your GIF…' : 'Fetching…');
+});
+
+$('#fileForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const s = e.target.querySelector('.status');
+  if (!fileIn.files[0]) { s.className = 'status err'; s.textContent = 'Choose a file first.'; return; }
+  const fd = new FormData();
+  fd.append('file', fileIn.files[0]);
+  fd.append('format', $('#fileForm input[name=format]:checked').value);
+  run(e.target, '/api/convert', fd, 'Converting…');
+});
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
