@@ -134,7 +134,8 @@ def outro_cut(src, meta_duration):
 
 # ---------- fetching ----------
 
-BASE_OPTS = {"quiet": True, "no_warnings": True, "noplaylist": True}
+BASE_OPTS = {"quiet": True, "no_warnings": True, "noplaylist": True,
+             "socket_timeout": 20, "retries": 2, "fragment_retries": 2, "extractor_retries": 1}
 
 
 def first_entry(info):
