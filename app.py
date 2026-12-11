@@ -78,7 +78,7 @@ def make_mp4(src, dst, keep_seconds=None):
         "-map", "0:v:0", "-map", "0:a:0?",
         # even dimensions + yuv420p so GIF-sourced MP4s play on phones and in browsers
         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-threads", "2",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", dst], check=True)
 
 
@@ -231,7 +231,9 @@ def fetch(url, workdir):
         opts["format"] = fmt
     else:
         # Let yt-dlp pick (X prefers HLS, Instagram DASH); forcing progressive MP4 404s on X.
-        opts["format"] = "bv*+ba/b"
+        # Prefer H.264/AAC: it plays everywhere and can be saved without re-encoding
+        # (re-encoding VP9/AV1 is far too slow on a free server).
+        opts["format"] = "bv*[vcodec^=avc]+ba[acodec^=mp4a]/b[vcodec^=avc]/bv*[vcodec^=avc]+ba/bv*+ba/b"
         opts["merge_output_format"] = "mp4"
 
     with yt_dlp.YoutubeDL(opts) as ydl:
