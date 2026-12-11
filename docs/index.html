@@ -103,7 +103,7 @@
   <ul>
     <li><b>iPhone:</b> tap <b>Save to Camera Roll</b>, then <b>Save Video</b> (or <b>Save Image</b> for GIFs).</li>
     <li><b>Android:</b> add ClipKeep to your home screen, then in TikTok or X tap Share and pick ClipKeep.</li>
-    <li>If an X post has several videos, you get the first one. GIFs use the first 20 seconds.</li>
+    <li>If an X post has several videos, you get the first one. GIFs use the first 15 seconds.</li>
   </ul>
   <footer>Only save videos you own or have permission to use.</footer>
 </main>
@@ -238,7 +238,7 @@ async function fastX(url, format) {
 }
 
 // Make the GIF on the phone itself: phones are much faster than the free server.
-async function gifInBrowser(videoBlob, name, onProgress, { fps = 12, width = 480, maxSec = 20 } = {}) {
+async function gifInBrowser(videoBlob, name, onProgress, { fps = 10, width = 360, maxSec = 15 } = {}) {
   const { GIFEncoder, quantize, applyPalette } = await import('./vendor/gifenc.esm.js');
   const v = document.createElement('video');
   Object.assign(v, { muted: true, playsInline: true, preload: 'auto', src: URL.createObjectURL(videoBlob) });

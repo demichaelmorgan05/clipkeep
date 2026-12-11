@@ -1,65 +1,99 @@
 # ClipKeep
 
-A phone app (installable web app) that saves TikTok and Twitter/X videos and GIFs straight to your camera roll.
+[![CI](https://github.com/demichaelmorgan05/clipkeep/actions/workflows/ci.yml/badge.svg)](https://github.com/demichaelmorgan05/clipkeep/actions/workflows/ci.yml)
+![PWA](https://img.shields.io/badge/PWA-installable-5a0fc8)
+![Python](https://img.shields.io/badge/Python-3.12-3776ab)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-- **TikTok:** no watermark, no TikTok end clip.
-- **Twitter/X:** videos and GIFs.
-- **Save as:** Original (video stays video, GIF stays GIF), Video (MP4), or GIF.
-- **From a file:** turn a GIF into an MP4, or a video into a GIF.
+**Save TikTok and X (Twitter) videos and GIFs straight to your phone's camera roll, with no watermark and no TikTok end card.**
 
-## How it's put together
+**Live app:** https://demichaelmorgan05.github.io/clipkeep/ (open it on your phone and tap *Add to Home Screen*)
 
-There are two parts, and both come from this one GitHub repo:
+![ClipKeep on a phone: paste a link, preview, save to camera roll, convert files](.github/assets/preview.png)
 
-| Part | What it is | Where it runs |
+## What it does
+
+- **Paste a link, or share one** straight from the TikTok/X app (Android share target).
+- **Save it as the original, as an MP4, or as a GIF.** A video stays a video and a GIF stays a GIF, or you can convert either way.
+- **Clean TikToks.** It grabs the app's playback file, never the "download" copy that has the bouncing watermark and the end card burned in. As a backup, it trims anything that runs past the post's real length.
+- **Camera roll in one tap.** It uses the Web Share API with files, so iOS shows *Save Video* and the file goes straight into Photos, not Files.
+- **Convert your own files.** Turn a GIF into an MP4, or a video into a GIF.
+- **Installable and offline-ready.** It has a manifest, a service worker, and full-screen standalone mode.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Phone["Phone (PWA on GitHub Pages)"]
+    UI[index.html]
+    GIF[gifenc: GIFs made on-device]
+  end
+  UI -- TikTok lookup --> TW[tikwm API]
+  UI -- MP4, direct --> CDN[TikTok CDN]
+  UI -- X lookup --> FX[fxtwitter API]
+  UI -- X file --> API
+  subgraph Render["Flask API on Render (Docker)"]
+    API[app.py]
+    FF[ffmpeg / yt-dlp]
+  end
+  API -- streams --> TWIMG[video.twimg.com]
+  API --> FF
+```
+
+The app sends as little work as possible to the server:
+
+| Request | Path | Typical time |
 |---|---|---|
-| The app | `docs/` folder: the screen you use, icon, home-screen install | **GitHub Pages** (free) |
-| The downloader | `app.py` + `Dockerfile`: grabs videos from TikTok/X and converts with ffmpeg | **Render** (free), connected to the same repo |
+| TikTok → MP4 | Phone → TikTok CDN directly. No server involved. | ~5 s |
+| X video → MP4 | Phone looks up the post. The server streams the file through untouched. | ~1.5 s |
+| Anything → GIF | The phone downloads the MP4, then encodes the GIF on-device (gifenc). | 15–35 s |
+| Fallback | The server does the whole job with yt-dlp and ffmpeg. | varies |
 
-GitHub Pages can only host plain web pages. It can't run the program that pulls videos off TikTok and X (those sites block browsers from doing it directly), so that part runs on Render. Every time you push to GitHub, both update on their own.
+## Engineering notes
 
-## Set it up (one time, about 10 minutes)
+These are the real problems I hit while shipping this on free hosting, and how I solved each one.
 
-### 1. Put it on GitHub
-1. Make a new **public** repo on github.com (Pages is free for public repos), e.g. `clipkeep`.
-2. Upload everything in this folder to it (GitHub Desktop, or drag the files into "Add file → Upload files").
+- **TikTok blocks cloud IPs.** yt-dlp on Render got `Your IP address is blocked`. The phone calls a public TikTok resolver from the user's own network, and the server uses the same resolver as a fallback.
+- **X's video host doesn't send CORS headers**, so a web page can't read the file into a Blob, and it needs a Blob to share to Photos. I added `/api/proxy`, a small streaming pass-through that only allows X and TikTok media hosts, so it can't be used as an open proxy.
+- **The server kept running out of memory on the 512 MB free tier.** ffmpeg's one-pass `split → palettegen → paletteuse` holds every frame in memory until the palette is ready. I switched to two passes over a small intermediate file and capped ffmpeg's threads. Peak memory went from over 512 MB to about 100 MB.
+- **The free tier's CPU is too slow for GIFs.** A 1080p decode on 0.1 vCPU took minutes, so GIF encoding moved to the phone with [gifenc](https://github.com/mattdesl/gifenc). Phones are far faster than a free container.
+- **Cold starts.** The free instance sleeps when idle, so the app pings `/healthz` as soon as it opens, which wakes the server while you paste. The TikTok path doesn't need the server at all.
+- **Only one job runs at a time.** A semaphore and time-limited ffmpeg runs keep one slow request from taking the instance down.
 
-### 2. Start the downloader on Render
-1. Go to https://render.com and sign up with your GitHub account.
-2. Click **New → Blueprint**, pick your `clipkeep` repo, click **Apply**. (Render reads `render.yaml` and sets everything up, free plan.)
-3. Wait for the first build (5 to 10 minutes). Copy the address it gives you, like `https://clipkeep-abcd.onrender.com`.
+## Tech stack
 
-### 3. Point the app at the downloader
-1. On GitHub, open `docs/config.js`, click the pencil, and paste your address:
-   `window.CLIPKEEP_API = "https://clipkeep-abcd.onrender.com";`
-2. Commit.
+**Frontend:** vanilla JS, a PWA (manifest, service worker, share target), the Web Share API, Canvas, and gifenc. There's no build step.
+**Backend:** Python 3.12, Flask, Gunicorn, yt-dlp, and ffmpeg, packaged with Docker.
+**Hosting:** GitHub Pages for the app and Render for the API (both deploy on push), plus a GitHub Actions CI.
 
-### 4. Turn on GitHub Pages
-1. In the repo: **Settings → Pages**.
-2. Source: **Deploy from a branch**. Branch: **main**, folder: **/docs**. Save.
-3. After a minute your app is at `https://YOUR-NAME.github.io/clipkeep/`.
+## Run it locally
 
-### 5. Put it on your phone
-- **iPhone (Safari):** open the link, tap **Share → Add to Home Screen**.
-- **Android (Chrome):** open the link, tap **⋮ → Add to Home screen / Install app**.
+Needs Python 3.10+ and ffmpeg.
 
-## Using it
-- Paste a link (or on Android, tap **Share** in TikTok/X and pick **ClipKeep**), choose the format, tap **Get it**.
-- Tap **Save to Camera Roll**. On iPhone pick **Save Video** (or **Save Image** for GIFs) and it goes straight into Photos.
-- On Android pick Photos/Gallery if it's offered; otherwise **Save as a file**, which lands in Downloads and shows up in your Gallery.
+```bash
+pip install -r requirements.txt
+python app.py            # http://localhost:8000, serves the app and the API
+pytest -q                # tests use generated clips, no network needed
+```
 
-Web apps aren't allowed to write into Photos silently, so that one extra tap on the share sheet is how every web app does it. There are no permissions to approve.
+On Windows you can double-click `run.bat`.
 
-## Good to know
-- **First use after a break is slow.** Render's free plan puts the server to sleep after 15 minutes of no use. The app wakes it as soon as you open it, but the first download can take up to a minute. After that it's quick. (Render's paid Starter plan, about $7/month, never sleeps.)
-- **TikTok sometimes blocks cloud servers.** If TikTok links fail but X links work, that's likely why. Running it on your own computer (below) avoids it.
-- **If downloads stop working,** TikTok or X changed something. yt-dlp usually fixes it within days: in Render, click **Manual Deploy → Clear build cache & deploy** to pull the newest version.
-- Lock the server to your own app by setting `ALLOWED_ORIGINS` in Render to `https://YOUR-NAME.github.io`.
+## Deploy your own
 
-## Run it on your computer instead
-Needs Python 3.10+ and ffmpeg (`winget install Python.Python.3.12 Gyan.FFmpeg`). Double-click `run.bat` and open http://localhost:8000. Leave `config.js` empty for this.
+1. Fork this repo, then go to **Settings → Pages** and pick **main** and **/docs**.
+2. On Render, click **New → Blueprint** and pick the fork. It uses `render.yaml` and the free plan.
+3. Put the Render URL in `docs/config.js`.
 
-## Files
-- `docs/`: the app (index.html, manifest, service worker, icons, `config.js`).
-- `app.py`: the downloader. `POST /api/download` (`url`, `format` = original|mp4|gif) and `POST /api/convert` (`file`, `format` = mp4|gif).
-- `Dockerfile`, `render.yaml`: hosting setup for Render.
+## Project layout
+
+```
+docs/          the PWA (GitHub Pages): index.html, sw.js, manifest, icons, vendor/gifenc
+app.py         Flask API: /api/download, /api/convert, /api/proxy, /healthz
+tests/         pytest suite with synthetic media (outro trimming, GIF/MP4 conversion, URL safety)
+Dockerfile     ffmpeg + gunicorn image used by Render
+render.yaml    Render blueprint
+```
+
+## Disclaimer
+
+This is a personal project for saving content you own or have permission to use. Respect creators and each platform's terms.

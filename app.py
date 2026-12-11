@@ -26,7 +26,7 @@ TIKTOK_RE = re.compile(r"^https?://([a-z0-9-]+\.)*tiktok\.com/", re.I)
 X_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com|t\.co)/", re.I)
 SUPPORTED = (TIKTOK_RE, X_RE)
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-MAX_GIF_SECONDS = int(os.environ.get("MAX_GIF_SECONDS", "20"))  # long GIFs are huge and slow on free CPUs
+MAX_GIF_SECONDS = int(os.environ.get("MAX_GIF_SECONDS", "15"))  # long GIFs are huge and slow on free CPUs
 # Free hosting has 512 MB of memory: run one download/convert at a time, others wait their turn.
 JOB_LOCK = threading.Semaphore(int(os.environ.get("MAX_JOBS", "1")))
 TARGETS = ("original", "mp4", "gif")
