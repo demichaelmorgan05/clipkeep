@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.parse
 import urllib.request
 import uuid
@@ -28,6 +29,8 @@ IG_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(instagram\.com|instagr\.am)/", re
 SUPPORTED = (TIKTOK_RE, X_RE, IG_RE)
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 MAX_GIF_SECONDS = 60
+# Free hosting has 512 MB of memory: run one download/convert at a time, others wait their turn.
+JOB_LOCK = threading.Semaphore(int(os.environ.get("MAX_JOBS", "1")))
 TARGETS = ("original", "mp4", "gif")
 
 
@@ -45,23 +48,41 @@ def probe(path):
     }
 
 
+def probe_codecs(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name",
+                          "-of", "json", path], capture_output=True, text=True, check=True).stdout
+    return {st.get("codec_type"): st.get("codec_name") for st in json.loads(out).get("streams", [])}
+
+
 def make_mp4(src, dst, keep_seconds=None):
     trim = ["-t", f"{keep_seconds:.3f}"] if keep_seconds else []
+    codecs = probe_codecs(src)
+    if not keep_seconds and codecs.get("video") == "h264" and codecs.get("audio") in (None, "aac"):
+        # Already phone-friendly and nothing to cut: just repackage. Fast, almost no memory.
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", src, *trim, "-map", "0:v:0", "-map", "0:a:0?",
+               "-c", "copy", "-movflags", "+faststart", dst]
+        if subprocess.run(cmd).returncode == 0:
+            return
     subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-i", src, *trim,
+        "ffmpeg", "-y", "-v", "error", "-threads", "2", "-i", src, *trim,
         "-map", "0:v:0", "-map", "0:a:0?",
         # even dimensions + yuv420p so GIF-sourced MP4s play on phones and in browsers
         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", dst], check=True)
 
 
 def make_gif(src, dst, keep_seconds=None, fps=15, width=480):
+    """Two passes (palette first, then the GIF) so frames are streamed, never all held in memory."""
     length = min(keep_seconds or MAX_GIF_SECONDS, MAX_GIF_SECONDS)
-    vf = (f"fps={fps},scale='min({width},iw)':-1:flags=lanczos,split[a][b];"
-          f"[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", f"{length:.3f}", "-i", src,
-                    "-filter_complex", vf, "-loop", "0", dst], check=True)
+    base = f"fps={fps},scale='min({width},iw)':-2:flags=lanczos"
+    palette = dst + ".palette.png"
+    common = ["ffmpeg", "-y", "-v", "error", "-threads", "2", "-t", f"{length:.3f}", "-i", src]
+    subprocess.run([*common, "-vf", f"{base},palettegen=stats_mode=diff", palette], check=True)
+    subprocess.run([*common, "-i", palette, "-lavfi",
+                    f"{base}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5",
+                    "-loop", "0", dst], check=True)
+    os.remove(palette)
 
 
 def convert(src, workdir, target, src_is_gif, keep_seconds=None):
@@ -271,8 +292,9 @@ def download():
 
     workdir = _workdir()
     try:
-        m = fetch(url, workdir)
-        out, kind = convert(m["src"], workdir, target, m["is_gif"], m["keep"])
+        with JOB_LOCK:
+            m = fetch(url, workdir)
+            out, kind = convert(m["src"], workdir, target, m["is_gif"], m["keep"])
     except yt_dlp.utils.DownloadError as e:
         return jsonify(error=f"Couldn't fetch that post: {str(e).replace('ERROR: ', '')}"), 502
     except Exception as e:  # noqa: BLE001
@@ -294,8 +316,9 @@ def convert_upload():
     src = os.path.join(workdir, "upload" + re.sub(r"[^.a-z0-9]", "", ext))
     f.save(src)
     try:
-        p = probe(src)
-        out, kind = convert(src, workdir, target, p["is_gif"])
+        with JOB_LOCK:
+            p = probe(src)
+            out, kind = convert(src, workdir, target, p["is_gif"])
     except subprocess.CalledProcessError:
         return jsonify(error="That file isn't a GIF or video ffmpeg can read."), 400
     except Exception as e:  # noqa: BLE001

@@ -7,4 +7,4 @@ COPY . .
 ENV PORT=8000
 EXPOSE 8000
 # 1 worker + threads keeps memory low enough for Render's free plan
-CMD gunicorn -w 1 --threads 4 -t 300 -b 0.0.0.0:$PORT app:app
+CMD gunicorn -w 1 --threads 3 -t 300 -b 0.0.0.0:$PORT app:app
