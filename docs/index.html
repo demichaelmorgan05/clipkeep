@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ClipKeep</title>
-<meta name="description" content="Save TikTok, Instagram Reels, and X videos and GIFs to your camera roll. No watermark, no outro.">
+<meta name="description" content="Save TikTok and X videos and GIFs to your camera roll. No watermark, no outro.">
 <meta name="theme-color" content="#0e0f13">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/favicon-32.png">
@@ -65,7 +65,7 @@
     <h1>Clip<span>Keep</span></h1>
     <button class="icon-btn" id="gear" title="Settings" aria-label="Settings">⚙</button>
   </header>
-  <p class="sub">Save TikTok, Instagram Reels, and X videos and GIFs to your camera roll. No watermark, no outro.</p>
+  <p class="sub">Save TikTok and X videos and GIFs to your camera roll. No watermark, no outro.</p>
 
   <div class="tabs">
     <button type="button" class="on" data-tab="link">From a link</button>
@@ -74,7 +74,7 @@
 
   <form class="card" id="linkForm">
     <div class="row">
-      <input type="url" id="url" placeholder="Paste a TikTok, Instagram, or X link" required autocomplete="off">
+      <input type="url" id="url" placeholder="Paste a TikTok or X link" required autocomplete="off">
       <button type="button" class="paste" id="pasteBtn">Paste</button>
     </div>
     <div class="lbl">Save as</div>
@@ -102,7 +102,7 @@
 
   <ul>
     <li><b>iPhone:</b> tap <b>Save to Camera Roll</b>, then <b>Save Video</b> (or <b>Save Image</b> for GIFs).</li>
-    <li><b>Android:</b> add ClipKeep to your home screen, then in TikTok, Instagram, or X tap Share and pick ClipKeep.</li>
+    <li><b>Android:</b> add ClipKeep to your home screen, then in TikTok or X tap Share and pick ClipKeep.</li>
     <li>If an X post has several videos, you get the first one. GIFs use the first 20 seconds.</li>
   </ul>
   <footer>Only save videos you own or have permission to use.</footer>
@@ -122,7 +122,7 @@
 
 <script>
 const $ = s => document.querySelector(s);
-const LINK_RE = /https?:\/\/[^\s]*(tiktok\.com|twitter\.com|x\.com|t\.co|instagram\.com|instagr\.am)\/[^\s]*/i;
+const LINK_RE = /https?:\/\/[^\s]*(tiktok\.com|twitter\.com|x\.com|t\.co)\/[^\s]*/i;
 
 // ---------- server address ----------
 const api = () => (localStorage.getItem('clipkeep_api') || window.CLIPKEEP_API || '').trim().replace(/\/+$/, '');
@@ -211,18 +211,39 @@ function showResult(form, blob, name) {
   if (!isPhone) dl.click();  // computers: save straight away
 }
 
-async function run(form, endpoint, body, working) {
+const clean = (t, fb) => ((t || '').replace(/https?:\/\/\S+/g, '').replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || fb);
+
+// Fast routes: skip the server where we can, so there's no waiting for it to wake up.
+async function fastTikTok(url) {
+  const j = await fetch('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(url)).then(r => r.json());
+  const d = j && j.data;
+  if (!d || j.code !== 0 || d.images) return null;          // slideshows etc. -> let the server handle it
+  const link = d.hdplay || d.play; if (!link) return null;
+  const blob = await fetch(link.startsWith('/') ? 'https://www.tikwm.com' + link : link).then(r => r.ok ? r.blob() : null);
+  if (!blob || blob.size < 10000) return null;
+  return { blob: blob.type ? blob : new Blob([blob], { type: 'video/mp4' }), name: clean(d.title, 'tiktok_' + d.id) + '.mp4' };
+}
+async function fastX(url, format) {
+  const id = (/\/status(?:es)?\/(\d+)/.exec(url) || [])[1]; if (!id) return null;
+  const j = await fetch('https://api.fxtwitter.com/status/' + id).then(r => r.json());
+  const m = ((j.tweet && j.tweet.media && j.tweet.media.all) || []).find(x => x.type === 'video' || x.type === 'gif');
+  if (!m || (m.type === 'gif' && format === 'original')) return null;   // X GIF -> real .gif is made on the server
+  const mp4s = (m.formats || []).filter(f => f.container === 'mp4' && f.url).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+  const link = mp4s.length ? mp4s[0].url : m.url;
+  const name = clean(j.tweet.text, 'x_' + id) + '.mp4';
+  // X's video host doesn't let web pages read files directly, so the server passes it through untouched.
+  const r = await fetch(api() + '/api/proxy?' + new URLSearchParams({ url: link, name }));
+  if (!r.ok) return null;
+  return { blob: await r.blob(), name };
+}
+
+async function run(form, work, working, needsSrv = true) {
   const s = form.querySelector('.status'), btn = form.querySelector('.go');
   form.querySelector('.result').classList.add('hidden');
-  if (needsServer()) { s.className = 'status err'; s.textContent = 'Set your server address first (gear icon, top right).'; return; }
   s.className = 'status'; s.textContent = working; btn.disabled = true;
-  const slow = setTimeout(() => { if (!awake) s.textContent = 'Waking up the server. The free plan naps when idle, so this can take up to a minute…'; }, 6000);
+  const slow = setTimeout(() => { if (!awake && needsSrv) s.textContent = 'Waking up the server. The free plan naps when idle, so this can take up to a minute…'; }, 6000);
   try {
-    const r = await fetch(api() + endpoint, { method: 'POST', body });
-    awake = true;
-    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Server error ${r.status}`); }
-    const blob = await r.blob();
-    const name = decodeURIComponent((/filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'clipkeep' + (blob.type === 'image/gif' ? '.gif' : '.mp4'));
+    const { blob, name } = await work();
     s.textContent = `Ready: ${name} (${(blob.size / 1048576).toFixed(1)} MB)`;
     showResult(form, blob, name);
   } catch (err) {
@@ -231,11 +252,30 @@ async function run(form, endpoint, body, working) {
   } finally { clearTimeout(slow); btn.disabled = false; }
 }
 
+async function viaServer(endpoint, body) {
+  if (needsServer()) throw new Error('Set your server address first (gear icon, top right).');
+  const r = await fetch(api() + endpoint, { method: 'POST', body });
+  awake = true;
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Server error ${r.status}`); }
+  const blob = await r.blob();
+  const name = decodeURIComponent((/filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'clipkeep' + (blob.type === 'image/gif' ? '.gif' : '.mp4'));
+  return { blob, name };
+}
+
 $('#linkForm').addEventListener('submit', e => {
   e.preventDefault();
   const format = $('#linkForm input[name=format]:checked').value;
-  const body = new URLSearchParams({ url: grabLink(urlIn.value) || urlIn.value.trim(), format });
-  run(e.target, '/api/download', body, format === 'gif' ? 'Fetching and making your GIF…' : 'Fetching…');
+  const url = grabLink(urlIn.value) || urlIn.value.trim();
+  const isTT = /tiktok\.com/i.test(url), isX = /(twitter|x)\.com|t\.co\//i.test(url);
+  run(e.target, async () => {
+    if (format !== 'gif') {
+      try {
+        const fast = isTT ? await fastTikTok(url) : isX && !/t\.co\//i.test(url) ? await fastX(url, format) : null;
+        if (fast) return fast;
+      } catch (_) { /* fall through to the server */ }
+    }
+    return viaServer('/api/download', new URLSearchParams({ url, format }));
+  }, format === 'gif' ? 'Fetching and making your GIF…' : 'Fetching…', format === 'gif' || !isTT);
 });
 
 $('#fileForm').addEventListener('submit', e => {
@@ -245,7 +285,7 @@ $('#fileForm').addEventListener('submit', e => {
   const fd = new FormData();
   fd.append('file', fileIn.files[0]);
   fd.append('format', $('#fileForm input[name=format]:checked').value);
-  run(e.target, '/api/convert', fd, 'Converting…');
+  run(e.target, () => viaServer('/api/convert', fd), 'Converting…');
 });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

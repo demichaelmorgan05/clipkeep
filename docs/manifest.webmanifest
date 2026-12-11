@@ -1,7 +1,7 @@
 {
   "name": "ClipKeep",
   "short_name": "ClipKeep",
-  "description": "Save TikTok, Instagram Reels, and X videos and GIFs. No watermark, no outro.",
+  "description": "Save TikTok and X videos and GIFs. No watermark, no outro.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

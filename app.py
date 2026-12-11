@@ -1,7 +1,6 @@
 """ClipKeep: save TikTok and Twitter/X videos and GIFs as MP4 or GIF.
 
 TikTok: no watermark, no end-card outro.
-Instagram: Reels and video posts.
 Twitter/X: videos and GIFs (X stores GIFs as silent MP4s; we can give you a real .gif).
 Also converts uploaded files: GIF to MP4, video to GIF.
 """
@@ -16,7 +15,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from flask import Flask, after_this_request, jsonify, request, send_file, send_from_directory
+from flask import Flask, Response, after_this_request, jsonify, request, send_file, send_from_directory, stream_with_context
 import yt_dlp
 
 # docs/ is the app page. GitHub Pages serves it from the repo; this server serves it too.
@@ -25,8 +24,7 @@ app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # uploads up to 200 MB
 
 TIKTOK_RE = re.compile(r"^https?://([a-z0-9-]+\.)*tiktok\.com/", re.I)
 X_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com|t\.co)/", re.I)
-IG_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(instagram\.com|instagr\.am)/", re.I)
-SUPPORTED = (TIKTOK_RE, X_RE, IG_RE)
+SUPPORTED = (TIKTOK_RE, X_RE)
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 MAX_GIF_SECONDS = int(os.environ.get("MAX_GIF_SECONDS", "20"))  # long GIFs are huge and slow on free CPUs
 # Free hosting has 512 MB of memory: run one download/convert at a time, others wait their turn.
@@ -211,8 +209,33 @@ def fetch_tiktok_via_tikwm(url, workdir):
             "title": clean_title(d.get("title"), f"tiktok_{d.get('id', 'video')}")}
 
 
+def fetch_x_via_fxtwitter(url, workdir):
+    """api.fxtwitter.com gives the post's media links in well under a second (yt-dlp is slower)."""
+    m = re.search(r"/status(?:es)?/(\d+)", url)
+    if not m:
+        raise RuntimeError("no status id")
+    j = json.loads(http_get(f"https://api.fxtwitter.com/status/{m.group(1)}", timeout=15))
+    media = [x for x in ((j.get("tweet") or {}).get("media") or {}).get("all") or [] if x.get("type") in ("video", "gif")]
+    if not media:
+        raise RuntimeError("No video or GIF found in that post.")
+    item = media[0]
+    mp4s = [f for f in item.get("formats") or [] if f.get("container") == "mp4" and f.get("url")]
+    link = max(mp4s, key=lambda f: f.get("bitrate") or 0)["url"] if mp4s else item["url"]
+    src = http_get(link, os.path.join(workdir, "src.mp4"), timeout=30)
+    text = (j.get("tweet") or {}).get("text") or ""
+    return {"src": src, "is_gif": item.get("type") == "gif", "keep": None,
+            "title": clean_title(text, f"x_{m.group(1)}")}
+
+
 def fetch(url, workdir):
     """Download the media. Returns dict(src, title, is_gif, keep)."""
+    if X_RE.match(url):
+        try:
+            return fetch_x_via_fxtwitter(url, workdir)
+        except Exception as e:  # noqa: BLE001  fall back to yt-dlp
+            app.logger.warning("fxtwitter failed for %s: %s", url, e)
+            for n in os.listdir(workdir):
+                os.remove(os.path.join(workdir, n))
     if TIKTOK_RE.match(url):
         try:
             return fetch_tiktok_via_tikwm(url, workdir)
@@ -244,7 +267,7 @@ def fetch(url, workdir):
     p = probe(src)
     is_gif = p["is_gif"] or (not tiktok and is_x_gif(info))
     keep = outro_cut(src, info.get("duration")) if tiktok else None
-    prefix = "tiktok" if tiktok else ("instagram" if IG_RE.match(url) else "x")
+    prefix = "tiktok" if tiktok else "x"
     return {"src": src, "is_gif": is_gif, "keep": keep,
             "title": clean_title(info.get("title"), f"{prefix}_{info.get('id', 'media')}")}
 
@@ -305,7 +328,7 @@ def download():
     url = (data.get("url") or "").strip()
     target = (data.get("format") or "original").lower()
     if not any(r.match(url) for r in SUPPORTED):
-        return jsonify(error="Paste a TikTok, Instagram, or Twitter/X link."), 400
+        return jsonify(error="Paste a TikTok or Twitter/X link."), 400
     if target not in TARGETS:
         return jsonify(error="Format must be original, mp4 or gif."), 400
 
@@ -319,6 +342,33 @@ def download():
     except Exception as e:  # noqa: BLE001
         return jsonify(error=f"Something went wrong: {e}"), 500
     return _send(out, kind, m["title"])
+
+
+PROXY_HOSTS = re.compile(r"^(video\.twimg\.com|[a-z0-9-]+\.tiktokcdn(-us|-eu)?\.com|www\.tikwm\.com)$", re.I)
+
+
+@app.get("/api/proxy")
+def proxy():
+    """Pass a video file straight through (no saving, no converting), for sites whose
+    files a phone can't fetch directly. Only for X and TikTok media hosts."""
+    url = request.args.get("url", "")
+    name = re.sub(r'[^\w\- .]+', "", request.args.get("name", "video.mp4"))[:80] or "video.mp4"
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https" or not PROXY_HOSTS.match(u.hostname or ""):
+        return jsonify(error="Not an allowed media link."), 400
+    try:
+        upstream = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=20)
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=f"Couldn't get the file: {e}"), 502
+
+    def body():
+        with upstream:
+            while chunk := upstream.read(256 * 1024):
+                yield chunk
+    headers = {"Content-Disposition": f'attachment; filename="{name}"'}
+    if upstream.headers.get("Content-Length"):
+        headers["Content-Length"] = upstream.headers["Content-Length"]
+    return Response(stream_with_context(body()), mimetype=upstream.headers.get("Content-Type", "video/mp4"), headers=headers)
 
 
 @app.post("/api/convert")

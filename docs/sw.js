@@ -1,5 +1,5 @@
 // Keeps the app screen loading instantly (and offline). Downloads always go to the network.
-const CACHE = 'clipkeep-v3';
+const CACHE = 'clipkeep-v4';
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png'];
 
