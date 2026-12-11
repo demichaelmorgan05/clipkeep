@@ -1,6 +1,7 @@
 """ClipKeep: save TikTok and Twitter/X videos and GIFs as MP4 or GIF.
 
 TikTok: no watermark, no end-card outro.
+Instagram: Reels and video posts.
 Twitter/X: videos and GIFs (X stores GIFs as silent MP4s; we can give you a real .gif).
 Also converts uploaded files: GIF to MP4, video to GIF.
 """
@@ -10,6 +11,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
+import urllib.request
 import uuid
 
 from flask import Flask, after_this_request, jsonify, request, send_file, send_from_directory
@@ -21,6 +24,9 @@ app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # uploads up to 200 MB
 
 TIKTOK_RE = re.compile(r"^https?://([a-z0-9-]+\.)*tiktok\.com/", re.I)
 X_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com|t\.co)/", re.I)
+IG_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(instagram\.com|instagr\.am)/", re.I)
+SUPPORTED = (TIKTOK_RE, X_RE, IG_RE)
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 MAX_GIF_SECONDS = 60
 TARGETS = ("original", "mp4", "gif")
 
@@ -120,8 +126,44 @@ def is_x_gif(info):
     return any("/tweet_video/" in u for u in urls)
 
 
+def http_get(url, dest=None, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        if dest is None:
+            return r.read()
+        with open(dest, "wb") as f:
+            shutil.copyfileobj(r, f)
+    return dest
+
+
+def fetch_tiktok_via_tikwm(url, workdir):
+    """TikTok blocks most cloud-server IPs. tikwm.com is a public TikTok API that
+    returns the clean (no-watermark, no-outro) file, so use it from the server."""
+    api = "https://www.tikwm.com/api/?hd=1&url=" + urllib.parse.quote(url, safe="")
+    data = json.loads(http_get(api, timeout=30))
+    d = data.get("data") or {}
+    if data.get("code") != 0 or not d:
+        raise RuntimeError(data.get("msg") or "TikTok lookup failed")
+    if d.get("images"):
+        raise RuntimeError("That TikTok is a photo slideshow, not a video.")
+    play = d.get("hdplay") or d.get("play")
+    if not play:
+        raise RuntimeError("No video found in that TikTok.")
+    if play.startswith("/"):
+        play = "https://www.tikwm.com" + play
+    src = http_get(play, os.path.join(workdir, "src.mp4"), timeout=120)
+    return {"src": src, "is_gif": False, "keep": outro_cut(src, d.get("duration")),
+            "title": clean_title(d.get("title"), f"tiktok_{d.get('id', 'video')}")}
+
+
 def fetch(url, workdir):
     """Download the media. Returns dict(src, title, is_gif, keep)."""
+    if TIKTOK_RE.match(url):
+        try:
+            return fetch_tiktok_via_tikwm(url, workdir)
+        except Exception:  # noqa: BLE001  fall back to yt-dlp (works from home IPs)
+            for n in os.listdir(workdir):
+                os.remove(os.path.join(workdir, n))
     with yt_dlp.YoutubeDL(BASE_OPTS) as ydl:
         info = first_entry(ydl.extract_info(url, download=False))
 
@@ -143,7 +185,7 @@ def fetch(url, workdir):
     p = probe(src)
     is_gif = p["is_gif"] or (not tiktok and is_x_gif(info))
     keep = outro_cut(src, info.get("duration")) if tiktok else None
-    prefix = "tiktok" if tiktok else "x"
+    prefix = "tiktok" if tiktok else ("instagram" if IG_RE.match(url) else "x")
     return {"src": src, "is_gif": is_gif, "keep": keep,
             "title": clean_title(info.get("title"), f"{prefix}_{info.get('id', 'media')}")}
 
@@ -203,8 +245,8 @@ def download():
     data = request.get_json(silent=True) or request.form
     url = (data.get("url") or "").strip()
     target = (data.get("format") or "original").lower()
-    if not (TIKTOK_RE.match(url) or X_RE.match(url)):
-        return jsonify(error="Paste a TikTok or Twitter/X link."), 400
+    if not any(r.match(url) for r in SUPPORTED):
+        return jsonify(error="Paste a TikTok, Instagram, or Twitter/X link."), 400
     if target not in TARGETS:
         return jsonify(error="Format must be original, mp4 or gif."), 400
 

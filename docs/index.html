@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ClipKeep</title>
-<meta name="description" content="Save TikTok and X videos and GIFs to your camera roll. No watermark, no outro.">
+<meta name="description" content="Save TikTok, Instagram Reels, and X videos and GIFs to your camera roll. No watermark, no outro.">
 <meta name="theme-color" content="#0e0f13">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/favicon-32.png">
@@ -65,7 +65,7 @@
     <h1>Clip<span>Keep</span></h1>
     <button class="icon-btn" id="gear" title="Settings" aria-label="Settings">⚙</button>
   </header>
-  <p class="sub">Save TikTok and X videos and GIFs to your camera roll. No watermark, no outro.</p>
+  <p class="sub">Save TikTok, Instagram Reels, and X videos and GIFs to your camera roll. No watermark, no outro.</p>
 
   <div class="tabs">
     <button type="button" class="on" data-tab="link">From a link</button>
@@ -74,7 +74,7 @@
 
   <form class="card" id="linkForm">
     <div class="row">
-      <input type="url" id="url" placeholder="Paste a TikTok or X link" required autocomplete="off">
+      <input type="url" id="url" placeholder="Paste a TikTok, Instagram, or X link" required autocomplete="off">
       <button type="button" class="paste" id="pasteBtn">Paste</button>
     </div>
     <div class="lbl">Save as</div>
@@ -102,7 +102,7 @@
 
   <ul>
     <li><b>iPhone:</b> tap <b>Save to Camera Roll</b>, then <b>Save Video</b> (or <b>Save Image</b> for GIFs).</li>
-    <li><b>Android:</b> add ClipKeep to your home screen, then in TikTok or X tap Share and pick ClipKeep.</li>
+    <li><b>Android:</b> add ClipKeep to your home screen, then in TikTok, Instagram, or X tap Share and pick ClipKeep.</li>
     <li>If an X post has several videos, you get the first one. GIFs are capped at 60 seconds.</li>
   </ul>
   <footer>Only save videos you own or have permission to use.</footer>
@@ -122,7 +122,7 @@
 
 <script>
 const $ = s => document.querySelector(s);
-const LINK_RE = /https?:\/\/[^\s]*(tiktok\.com|twitter\.com|x\.com|t\.co)\/[^\s]*/i;
+const LINK_RE = /https?:\/\/[^\s]*(tiktok\.com|twitter\.com|x\.com|t\.co|instagram\.com|instagr\.am)\/[^\s]*/i;
 
 // ---------- server address ----------
 const api = () => (localStorage.getItem('clipkeep_api') || window.CLIPKEEP_API || '').trim().replace(/\/+$/, '');
