@@ -28,7 +28,7 @@ X_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com|t\.co)/", re.I
 IG_RE = re.compile(r"^https?://([a-z0-9-]+\.)*(instagram\.com|instagr\.am)/", re.I)
 SUPPORTED = (TIKTOK_RE, X_RE, IG_RE)
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-MAX_GIF_SECONDS = 60
+MAX_GIF_SECONDS = int(os.environ.get("MAX_GIF_SECONDS", "20"))  # long GIFs are huge and slow on free CPUs
 # Free hosting has 512 MB of memory: run one download/convert at a time, others wait their turn.
 JOB_LOCK = threading.Semaphore(int(os.environ.get("MAX_JOBS", "1")))
 TARGETS = ("original", "mp4", "gif")
@@ -48,6 +48,16 @@ def probe(path):
     }
 
 
+FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT", "240"))
+
+
+def run_ff(cmd, check=True):
+    try:
+        return subprocess.run(cmd, check=check, timeout=FFMPEG_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("That took too long for the free server. Try Video instead of GIF, or a shorter clip.")
+
+
 def probe_codecs(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name",
                           "-of", "json", path], capture_output=True, text=True, check=True).stdout
@@ -61,9 +71,9 @@ def make_mp4(src, dst, keep_seconds=None):
         # Already phone-friendly and nothing to cut: just repackage. Fast, almost no memory.
         cmd = ["ffmpeg", "-y", "-v", "error", "-i", src, *trim, "-map", "0:v:0", "-map", "0:a:0?",
                "-c", "copy", "-movflags", "+faststart", dst]
-        if subprocess.run(cmd).returncode == 0:
+        if run_ff(cmd, check=False).returncode == 0:
             return
-    subprocess.run([
+    run_ff([
         "ffmpeg", "-y", "-v", "error", "-threads", "2", "-i", src, *trim,
         "-map", "0:v:0", "-map", "0:a:0?",
         # even dimensions + yuv420p so GIF-sourced MP4s play on phones and in browsers
@@ -72,7 +82,7 @@ def make_mp4(src, dst, keep_seconds=None):
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", dst], check=True)
 
 
-def make_gif(src, dst, keep_seconds=None, fps=15, width=480):
+def make_gif(src, dst, keep_seconds=None, fps=12, width=480):
     """Decode the source once into a small raw temp file, then build the palette and GIF
     from that. Never holds all frames in memory, and the free plan's slow CPU only
     decodes the full-size video one time."""
@@ -80,11 +90,11 @@ def make_gif(src, dst, keep_seconds=None, fps=15, width=480):
     small = dst + ".small.nut"
     palette = dst + ".palette.png"
     ff = ["ffmpeg", "-y", "-v", "error", "-threads", "2"]
-    subprocess.run([*ff, "-t", f"{length:.3f}", "-i", src, "-an",
+    run_ff([*ff, "-t", f"{length:.3f}", "-i", src, "-an",
                     "-vf", f"fps={fps},scale='min({width},iw)':-2:flags=bilinear",
                     "-c:v", "rawvideo", "-pix_fmt", "rgb24", small], check=True)
-    subprocess.run([*ff, "-i", small, "-vf", "palettegen=stats_mode=diff", palette], check=True)
-    subprocess.run([*ff, "-i", small, "-i", palette, "-lavfi",
+    run_ff([*ff, "-i", small, "-vf", "palettegen=stats_mode=diff", palette], check=True)
+    run_ff([*ff, "-i", small, "-i", palette, "-lavfi",
                     "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=5", "-loop", "0", dst], check=True)
     for f in (small, palette):
         os.remove(f)
