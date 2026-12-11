@@ -73,16 +73,21 @@ def make_mp4(src, dst, keep_seconds=None):
 
 
 def make_gif(src, dst, keep_seconds=None, fps=15, width=480):
-    """Two passes (palette first, then the GIF) so frames are streamed, never all held in memory."""
+    """Decode the source once into a small raw temp file, then build the palette and GIF
+    from that. Never holds all frames in memory, and the free plan's slow CPU only
+    decodes the full-size video one time."""
     length = min(keep_seconds or MAX_GIF_SECONDS, MAX_GIF_SECONDS)
-    base = f"fps={fps},scale='min({width},iw)':-2:flags=lanczos"
+    small = dst + ".small.nut"
     palette = dst + ".palette.png"
-    common = ["ffmpeg", "-y", "-v", "error", "-threads", "2", "-t", f"{length:.3f}", "-i", src]
-    subprocess.run([*common, "-vf", f"{base},palettegen=stats_mode=diff", palette], check=True)
-    subprocess.run([*common, "-i", palette, "-lavfi",
-                    f"{base}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5",
-                    "-loop", "0", dst], check=True)
-    os.remove(palette)
+    ff = ["ffmpeg", "-y", "-v", "error", "-threads", "2"]
+    subprocess.run([*ff, "-t", f"{length:.3f}", "-i", src, "-an",
+                    "-vf", f"fps={fps},scale='min({width},iw)':-2:flags=bilinear",
+                    "-c:v", "rawvideo", "-pix_fmt", "rgb24", small], check=True)
+    subprocess.run([*ff, "-i", small, "-vf", "palettegen=stats_mode=diff", palette], check=True)
+    subprocess.run([*ff, "-i", small, "-i", palette, "-lavfi",
+                    "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=5", "-loop", "0", dst], check=True)
+    for f in (small, palette):
+        os.remove(f)
 
 
 def convert(src, workdir, target, src_is_gif, keep_seconds=None):
