@@ -83,16 +83,17 @@ def make_mp4(src, dst, keep_seconds=None):
 
 
 def make_gif(src, dst, keep_seconds=None, fps=12, width=480):
-    """Decode the source once into a small raw temp file, then build the palette and GIF
+    """Decode the source once into a small temp file, then build the palette and GIF
     from that. Never holds all frames in memory, and the free plan's slow CPU only
     decodes the full-size video one time."""
     length = min(keep_seconds or MAX_GIF_SECONDS, MAX_GIF_SECONDS)
-    small = dst + ".small.nut"
+    small = dst + ".small.mp4"
     palette = dst + ".palette.png"
     ff = ["ffmpeg", "-y", "-v", "error", "-threads", "2"]
     run_ff([*ff, "-t", f"{length:.3f}", "-i", src, "-an",
                     "-vf", f"fps={fps},scale='min({width},iw)':-2:flags=bilinear",
-                    "-c:v", "rawvideo", "-pix_fmt", "rgb24", small], check=True)
+                    # tiny near-lossless intermediate: cheap to make at this size, few MB on disk
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv444p", small], check=True)
     run_ff([*ff, "-i", small, "-vf", "palettegen=stats_mode=diff", palette], check=True)
     run_ff([*ff, "-i", small, "-i", palette, "-lavfi",
                     "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=5", "-loop", "0", dst], check=True)
