@@ -140,18 +140,35 @@ def fetch_tiktok_via_tikwm(url, workdir):
     """TikTok blocks most cloud-server IPs. tikwm.com is a public TikTok API that
     returns the clean (no-watermark, no-outro) file, so use it from the server."""
     api = "https://www.tikwm.com/api/?hd=1&url=" + urllib.parse.quote(url, safe="")
-    data = json.loads(http_get(api, timeout=30))
+    data = json.loads(http_get(api, timeout=20))
     d = data.get("data") or {}
     if data.get("code") != 0 or not d:
         raise RuntimeError(data.get("msg") or "TikTok lookup failed")
     if d.get("images"):
         raise RuntimeError("That TikTok is a photo slideshow, not a video.")
-    play = d.get("hdplay") or d.get("play")
-    if not play:
+    vid = d.get("id")
+    # tikwm re-serves the file itself; TikTok's own CDN links are often IP-locked.
+    candidates = []
+    if vid:
+        candidates += [f"https://www.tikwm.com/video/media/hdplay/{vid}.mp4",
+                       f"https://www.tikwm.com/video/media/play/{vid}.mp4"]
+    for key in ("hdplay", "play"):
+        u = d.get(key)
+        if u:
+            candidates.append("https://www.tikwm.com" + u if u.startswith("/") else u)
+    if not candidates:
         raise RuntimeError("No video found in that TikTok.")
-    if play.startswith("/"):
-        play = "https://www.tikwm.com" + play
-    src = http_get(play, os.path.join(workdir, "src.mp4"), timeout=120)
+    dest, last = os.path.join(workdir, "src.mp4"), None
+    for u in candidates:
+        try:
+            http_get(u, dest, timeout=25)
+            if os.path.getsize(dest) > 10_000:
+                break
+        except Exception as e:  # noqa: BLE001
+            last = e
+    else:
+        raise RuntimeError(f"Couldn't download the TikTok file ({last})")
+    src = dest
     return {"src": src, "is_gif": False, "keep": outro_cut(src, d.get("duration")),
             "title": clean_title(d.get("title"), f"tiktok_{d.get('id', 'video')}")}
 
@@ -161,7 +178,8 @@ def fetch(url, workdir):
     if TIKTOK_RE.match(url):
         try:
             return fetch_tiktok_via_tikwm(url, workdir)
-        except Exception:  # noqa: BLE001  fall back to yt-dlp (works from home IPs)
+        except Exception as e:  # noqa: BLE001  fall back to yt-dlp (works from home IPs)
+            app.logger.warning("tikwm failed for %s: %s", url, e)
             for n in os.listdir(workdir):
                 os.remove(os.path.join(workdir, n))
     with yt_dlp.YoutubeDL(BASE_OPTS) as ydl:
@@ -175,7 +193,8 @@ def fetch(url, workdir):
             raise RuntimeError("TikTok only offered a watermarked copy of this video.")
         opts["format"] = fmt
     else:
-        opts["format"] = "b[ext=mp4]/bv*+ba/b"
+        # Let yt-dlp pick (X prefers HLS, Instagram DASH); forcing progressive MP4 404s on X.
+        opts["format"] = "bv*+ba/b"
         opts["merge_output_format"] = "mp4"
 
     with yt_dlp.YoutubeDL(opts) as ydl:
