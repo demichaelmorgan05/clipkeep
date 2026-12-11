@@ -1,7 +1,7 @@
 // Keeps the app screen loading instantly (and offline). Downloads always go to the network.
-const CACHE = 'clipkeep-v4';
+const CACHE = 'clipkeep-v5';
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png'];
+  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png', './vendor/gifenc.esm.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

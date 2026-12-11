@@ -227,14 +227,39 @@ async function fastX(url, format) {
   const id = (/\/status(?:es)?\/(\d+)/.exec(url) || [])[1]; if (!id) return null;
   const j = await fetch('https://api.fxtwitter.com/status/' + id).then(r => r.json());
   const m = ((j.tweet && j.tweet.media && j.tweet.media.all) || []).find(x => x.type === 'video' || x.type === 'gif');
-  if (!m || (m.type === 'gif' && format === 'original')) return null;   // X GIF -> real .gif is made on the server
+  if (!m) return null;
   const mp4s = (m.formats || []).filter(f => f.container === 'mp4' && f.url).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
   const link = mp4s.length ? mp4s[0].url : m.url;
   const name = clean(j.tweet.text, 'x_' + id) + '.mp4';
   // X's video host doesn't let web pages read files directly, so the server passes it through untouched.
   const r = await fetch(api() + '/api/proxy?' + new URLSearchParams({ url: link, name }));
   if (!r.ok) return null;
-  return { blob: await r.blob(), name };
+  return { blob: await r.blob(), name, isGif: m.type === 'gif' };
+}
+
+// Make the GIF on the phone itself: phones are much faster than the free server.
+async function gifInBrowser(videoBlob, name, onProgress, { fps = 12, width = 480, maxSec = 20 } = {}) {
+  const { GIFEncoder, quantize, applyPalette } = await import('./vendor/gifenc.esm.js');
+  const v = document.createElement('video');
+  Object.assign(v, { muted: true, playsInline: true, preload: 'auto', src: URL.createObjectURL(videoBlob) });
+  await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error("Couldn't read that video.")); });
+  const w = Math.min(width, v.videoWidth), h = Math.round(v.videoHeight * w / v.videoWidth / 2) * 2;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const total = Math.min(v.duration || maxSec, maxSec), n = Math.max(1, Math.floor(total * fps));
+  const gif = GIFEncoder(), delay = Math.round(1000 / fps);
+  for (let i = 0; i < n; i++) {
+    v.currentTime = i / fps;
+    await new Promise(r => { v.onseeked = r; });
+    ctx.drawImage(v, 0, 0, w, h);
+    const { data } = ctx.getImageData(0, 0, w, h);
+    const palette = quantize(data, 256);
+    gif.writeFrame(applyPalette(data, palette), w, h, { palette, delay });
+    if (i % 6 === 0) { onProgress && onProgress(i / n); await new Promise(r => setTimeout(r, 0)); }
+  }
+  gif.finish();
+  URL.revokeObjectURL(v.src);
+  return { blob: new Blob([gif.bytes()], { type: 'image/gif' }), name: name.replace(/\.\w+$/, '') + '.gif' };
 }
 
 async function run(form, work, working, needsSrv = true) {
@@ -267,15 +292,20 @@ $('#linkForm').addEventListener('submit', e => {
   const format = $('#linkForm input[name=format]:checked').value;
   const url = grabLink(urlIn.value) || urlIn.value.trim();
   const isTT = /tiktok\.com/i.test(url), isX = /(twitter|x)\.com|t\.co\//i.test(url);
+  const s = e.target.querySelector('.status');
   run(e.target, async () => {
-    if (format !== 'gif') {
+    let fast = null;
+    try { fast = isTT ? await fastTikTok(url) : isX && !/t\.co\//i.test(url) ? await fastX(url, format) : null; }
+    catch (_) { /* fall through to the server */ }
+    if (fast) {
+      const wantGif = format === 'gif' || (format === 'original' && fast.isGif);
+      if (!wantGif) return fast;
       try {
-        const fast = isTT ? await fastTikTok(url) : isX && !/t\.co\//i.test(url) ? await fastX(url, format) : null;
-        if (fast) return fast;
-      } catch (_) { /* fall through to the server */ }
+        return await gifInBrowser(fast.blob, fast.name, p => { s.textContent = `Making your GIF… ${Math.round(p * 100)}%`; });
+      } catch (_) { /* fall back to the server */ }
     }
     return viaServer('/api/download', new URLSearchParams({ url, format }));
-  }, format === 'gif' ? 'Fetching and making your GIF…' : 'Fetching…', format === 'gif' || !isTT);
+  }, format === 'gif' ? 'Fetching and making your GIF…' : 'Fetching…', !isTT);
 });
 
 $('#fileForm').addEventListener('submit', e => {
@@ -285,7 +315,14 @@ $('#fileForm').addEventListener('submit', e => {
   const fd = new FormData();
   fd.append('file', fileIn.files[0]);
   fd.append('format', $('#fileForm input[name=format]:checked').value);
-  run(e.target, () => viaServer('/api/convert', fd), 'Converting…');
+  const f = fileIn.files[0], target = $('#fileForm input[name=format]:checked').value;
+  run(e.target, async () => {
+    if (target === 'gif' && f.type.startsWith('video/')) {
+      try { return await gifInBrowser(f, f.name, p => { s.textContent = `Making your GIF… ${Math.round(p * 100)}%`; }); }
+      catch (_) { /* fall back to the server */ }
+    }
+    return viaServer('/api/convert', fd);
+  }, 'Converting…', !(target === 'gif' && f.type.startsWith('video/')));
 });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
